@@ -15,6 +15,7 @@ function fixture() {
   const page = {
     getByPlaceholder: () => ({ waitFor: async () => {}, fill: async (value) => calls.push(['title', value]), blur: async () => {}, inputValue: async () => calls.find(([kind]) => kind === 'title')?.[1] }),
     getByText: () => ({ first: () => ({ waitFor: async () => {} }) }),
+    waitForTimeout: async () => {},
     locator: () => ({ first: () => ({ waitFor: async () => {}, setInputFiles: async (file) => calls.push(['image', file]), evaluate: async () => calls.find(([kind]) => kind === 'image')?.[1].length ?? { multiple: true, disabled: false } }) }),
   }
   const response = (type = 'image/png', body = png()) => async () => new Response(body, { headers: { 'content-type': type } })
@@ -80,6 +81,31 @@ test('uploads distinct valid carousel images and reports skipped images', async 
   assert.deepEqual(result, { imageCount: 2, skipped: [3] })
 })
 
+test('waits for the upload section to be ready before handing over files', async () => {
+  const { page, calls, response } = fixture()
+  const order = []
+  page.getByText = (pattern) => ({ first: () => ({ waitFor: async () => { if (String(pattern).includes('上传图片')) order.push('ready') } }) })
+  const originalLocator = page.locator
+  page.locator = (...args) => {
+    const result = originalLocator(...args)
+    return { first: () => ({ ...result.first(), setInputFiles: async (file) => { order.push('files'); calls.push(['image', file]) } }) }
+  }
+  await fillProductPage(page, product, response())
+  assert.equal(order[0], 'ready')
+  assert.equal(order[1], 'files')
+})
+
+test('retries the upload when the counter is not confirmed', async () => {
+  const { page, calls, response } = fixture()
+  let counterChecks = 0
+  page.getByText = (pattern) => ({ first: () => ({ waitFor: async () => {
+    if (String(pattern).includes('上传图片')) return
+    if (++counterChecks === 1) throw new Error('timeout')
+  } }) })
+  await fillProductPage(page, product, response())
+  assert.equal(calls.filter(([kind]) => kind === 'image').length, 2)
+})
+
 test('continues to product information after clicking next', async () => {
   let clicked = false
   await advanceProductPage({
@@ -104,21 +130,21 @@ test('waits for manual verification and then continues', async () => {
   const statuses = []
   const page = {
     getByRole: () => ({ waitFor: async () => {}, click: async () => { clicks++ }, isVisible: async () => true }),
-    waitForURL: async () => { if (++polls < 3) throw new Error('not navigated') },
+    waitForURL: async () => { if (++polls < 4) throw new Error('not navigated') },
     frames: () => [{ getByText: () => ({ first: () => ({ isVisible: async () => polls === 1 }) }) }],
     bringToFront: async () => {},
   }
-  await advanceProductPage(page, message => statuses.push(message), { navigationTimeout: 1000 })
-  assert.equal(clicks, 2)
-  assert.match(statuses[0], /手动完成滑块验证/)
-  assert.match(statuses[1], /继续处理/)
+  await advanceProductPage(page, message => statuses.push(message), { navigationTimeout: 1000, verificationStableMs: 0 })
+  assert.equal(clicks, 1)
+  assert.match(statuses[0], /人工验证/)
+  assert.match(statuses[1], /等待平台跳转/)
 })
 
 test('fills a real browser form without uploading to an external site', async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   try {
     const page = await browser.newPage()
-    await page.setContent(`<input placeholder="商品标题组成： 商品描述+规格，最多输入30个汉字（60个字符）"><input type="file" accept="image/jpeg,image/png" multiple><span id="counter">(0/10)</span><script>document.querySelector('[type=file]').onchange = () => setTimeout(() => { document.querySelector('input:not([type])').value = ''; document.querySelector('#counter').textContent = '(1/10)' }, 50)</script>`)
+    await page.setContent(`<input placeholder="商品标题组成： 商品描述+规格，最多输入30个汉字（60个字符）"><input type="file" accept="image/jpeg,image/png" multiple><span id="counter">上传图片 (0/10)</span><script>document.querySelector('[type=file]').onchange = () => setTimeout(() => { document.querySelector('input:not([type])').value = ''; document.querySelector('#counter').textContent = '(1/10)' }, 50)</script>`)
     await fillProductPage(page, product, async () => new Response(png(), { headers: { 'content-type': 'image/png' } }))
     assert.equal(await page.locator('input[type=text], input:not([type])').inputValue(), product.title)
     assert.deepEqual(await page.locator('input[type=file]').evaluate((input) => Array.from(input.files, (file) => ({ name: file.name, type: file.type }))), [{ name: 'main.png', type: 'image/png' }])

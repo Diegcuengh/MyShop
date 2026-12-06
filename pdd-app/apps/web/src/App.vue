@@ -1392,6 +1392,20 @@ function toggleShopProduct(productKey: string) {
   openedShopProductKey.value = openedShopProductKey.value === productKey ? '' : productKey
 }
 
+async function openManualListing(product: DiffProduct) {
+  merchantBusy.value = true
+  merchantStatus.value = '正在整理主图、详情图和规格图…'
+  try {
+    await desktopBridge()!.core.invoke('open_manual_listing', { goodsId: product.goodsId, runId: product.runId })
+    merchantStatus.value = '主图文件夹已打开，请在 Chrome 上传；标题、详情图和规格资料在上一级目录。'
+  } catch (err) {
+    error.value = String(err)
+    merchantStatus.value = ''
+  } finally {
+    merchantBusy.value = false
+  }
+}
+
 async function openMerchantBrowser() {
   try {
     const tauri = desktopBridge()
@@ -1482,6 +1496,7 @@ async function sendMerchantProduct(product: ListingProduct) {
       goodsId: product.goodsId, title: product.title, imageUrl: new URL(product.imageUrl, location.href).href,
       imageUrls: product.carouselMedia.filter(item => item.type === 'image' && item.imageSrc && localImageUrl(item.imageSrc)).map(item => new URL(item.imageSrc, location.href).href),
       detailImageUrls: (product.detailMedia ?? []).filter(item => item.type === 'image' && item.imageSrc && localImageUrl(item.imageSrc)).map(item => new URL(item.imageSrc, location.href).href),
+      skus: (product.skus ?? []).map(item => ({ skuId: item.skuId, specs: item.specs, supplierPriceYuan: item.wholesalePriceYuan, supplierQuantity: item.quantity })),
       skuImages: (product.skus ?? []).filter(item => item.thumbUrl).map(item => ({ skuId: item.skuId, specs: item.specs, imageUrl: new URL(item.thumbUrl, location.href).href })),
       properties: [...(product.properties ?? []), ...(!product.properties?.some(item => item.name === '材质') && product.material ? [{ name: '材质', values: [product.material] }] : [])],
       apiOrigin: new URL(apiBaseUrl || location.origin).origin,
@@ -1881,6 +1896,7 @@ onUnmounted(() => {
               <button v-for="page in wholesaleSkuPageCount" :key="page" type="button" :aria-current="page === wholesaleSkuPage ? 'page' : undefined" @click="wholesaleSkuPage = page">{{ page }}</button>
             </div>
             <div class="wholesale-actions">
+              <button v-if="isDesktop" type="button" class="secondary-button" :disabled="merchantBusy" @click="openManualListing(wholesaleProduct)">导出素材并打开 Chrome</button>
               <button v-if="isDesktop || listedGoods.has(wholesaleProduct.goodsId)" type="button" class="wholesale-list-now"
                 :disabled="merchantBusy || listedGoods.has(wholesaleProduct.goodsId)" @click="prepareMerchantProduct(wholesaleProduct)">
                 {{ listedGoods.has(wholesaleProduct.goodsId) ? '已经铺货' : '立即铺货' }}

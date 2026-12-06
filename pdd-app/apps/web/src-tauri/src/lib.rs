@@ -48,6 +48,42 @@ fn ensure_local_services() -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn open_manual_listing(goods_id: String, run_id: String) -> Result<String, String> {
+  if goods_id.is_empty() || !goods_id.bytes().all(|b| b.is_ascii_digit()) || run_id.is_empty() {
+    return Err("商品或批次无效".into());
+  }
+  tauri::async_runtime::spawn_blocking(move || export_and_open(&goods_id, &run_id)).await.map_err(|e| e.to_string())?
+}
+
+fn export_and_open(goods_id: &str, run_id: &str) -> Result<String, String> {
+  let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).ok_or("找不到项目目录")?;
+  let mut command = Command::new("python");
+  command.arg(root.join("export_manual_listing.py")).args(["--goods_id", goods_id, "--run_id", run_id])
+    .env("MYSHOP_BUILD_INFO", env!("MYSHOP_BUILD_INFO"));
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x08000000);
+  }
+  let output = command.output().map_err(|e| format!("无法启动素材导出：{e}"))?;
+  if !output.status.success() {
+    return Err(String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("素材导出失败").into());
+  }
+  let folder = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+  Command::new("explorer.exe").arg(Path::new(&folder).join("主图")).spawn().map_err(|e| format!("素材已导出到 {folder}，打开文件夹失败：{e}"))?;
+  for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+    if let Some(root) = std::env::var_os(key) {
+      let exe = Path::new(&root).join("Google/Chrome/Application/chrome.exe");
+      if exe.is_file() {
+        return Command::new(exe).arg("https://mms.pinduoduo.com/goods/category")
+          .spawn().map(|_| folder).map_err(|e| format!("无法打开 Chrome：{e}"));
+      }
+    }
+  }
+  Err("找不到日常使用的 Google Chrome。".into())
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
   let parsed = url::Url::parse(&url).map_err(|_| "商品链接无效".to_string())?;
   if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
@@ -127,7 +163,7 @@ pub fn run() {
   }
   tauri::Builder::default()
     .manage(MerchantBrowser::default())
-    .invoke_handler(tauri::generate_handler![open_merchant_browser, prepare_merchant_product, open_external_url])
+    .invoke_handler(tauri::generate_handler![open_merchant_browser, prepare_merchant_product, open_external_url, open_manual_listing])
     .setup(|app| {
       let build_info = env!("MYSHOP_BUILD_INFO");
       println!("MyShop {build_info}");

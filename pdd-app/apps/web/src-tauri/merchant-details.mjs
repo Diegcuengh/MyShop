@@ -1,5 +1,46 @@
 import { imageSize } from 'image-size'
 
+export function inspectSkus(skus = []) {
+  const dimensions = new Map()
+  const seen = new Set()
+  const issues = []
+  for (const [index, sku] of skus.entries()) {
+    const pairs = (sku.specs ?? []).map(({ key, value }) => [String(key ?? '').trim(), String(value ?? '').trim()])
+    if (!pairs.length || pairs.some(([key, value]) => !key || !value) || new Set(pairs.map(([key]) => key)).size !== pairs.length) {
+      issues.push(`第${index + 1}个规格名称或选项无效`)
+      continue
+    }
+    const signature = JSON.stringify([...pairs].sort(([a], [b]) => a.localeCompare(b)))
+    if (seen.has(signature)) issues.push(`第${index + 1}个规格组合重复`)
+    seen.add(signature)
+    for (const [key, value] of pairs) {
+      if (!dimensions.has(key)) dimensions.set(key, new Set())
+      dimensions.get(key).add(value)
+    }
+    if (typeof sku.supplierPriceYuan !== 'number' || !Number.isFinite(sku.supplierPriceYuan) || sku.supplierPriceYuan <= 0) issues.push(`第${index + 1}个规格缺少有效供应价`)
+    if (sku.supplierQuantity == null) issues.push(`第${index + 1}个规格供应库存未知`)
+    else if (!Number.isInteger(sku.supplierQuantity) || sku.supplierQuantity < 0) issues.push(`第${index + 1}个规格供应库存无效`)
+    else if (sku.supplierQuantity === 0) issues.push(`第${index + 1}个规格供应库存为零`)
+  }
+  return { dimensions: [...dimensions].map(([name, values]) => ({ name, values: [...values] })), issues }
+}
+
+export async function saveDraft(page) {
+  const button = page.getByRole('button', { name: '保存草稿', exact: true })
+  await button.waitFor({ state: 'visible', timeout: 15000 })
+  const responsePromise = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.hostname === 'mms.pinduoduo.com' && url.pathname === '/glide/mms/goodsCommit/action/edit' && response.request().method() === 'POST'
+  }, { timeout: 20000 }).then(response => ({ response }), error => ({ error }))
+  await button.click({ timeout: 10000 })
+  const outcome = await responsePromise
+  if (outcome.error) throw new Error('未收到草稿保存确认，请检查页面中的必填项或验证提示；不要重复创建商品。')
+  if (!outcome.response.ok()) throw new Error(`草稿保存请求失败：HTTP ${outcome.response.status()}`)
+  let data
+  try { data = await outcome.response.json() } catch { throw new Error('草稿保存返回内容无法识别，请到商家草稿箱核实。') }
+  if (data?.success !== true) throw new Error(`草稿未确认保存：${String(data?.error_msg ?? data?.errorMsg ?? data?.message ?? '请检查商家页面').slice(0, 200)}`)
+}
+
 async function readDetailImage(source, apiOrigin, fetchImage, index) {
   const url = new URL(source)
   if (url.origin !== new URL(apiOrigin).origin || url.pathname !== '/api/assets/image') throw new Error('不是本地商品图片')
@@ -63,10 +104,11 @@ export async function fillDetails(page, product, onStatus = () => {}, fetchImage
     const values = (sku.specs ?? []).map(spec => String(spec.value ?? '').trim()).filter(Boolean)
     const name = values.join(' / ') || sku.skuId || '未命名规格'
     try {
-      if (values.length !== 1) throw new Error('需要确认规格')
-      const text = page.getByText(values[0], { exact: true })
-      if (await text.count() !== 1) throw new Error('规格位置不唯一')
-      const row = text.locator('xpath=ancestor::tr[1]')
+      if (!values.length) throw new Error('缺少规格')
+      let rows = page.locator('tr')
+      for (const value of values) rows = rows.filter({ has: page.getByText(value, { exact: true }) })
+      if (await rows.count() !== 1) throw new Error('规格位置不唯一')
+      const row = rows.first()
       const input = row.locator('input[type="file"]')
       if (await input.count() !== 1) throw new Error('未找到对应规格图片控件')
       const image = await readDetailImage(sku.imageUrl, product.apiOrigin, fetchImage, 0)

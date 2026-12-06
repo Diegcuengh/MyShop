@@ -23,7 +23,7 @@ export async function prepare(product, runtime, base, status, pages, form, detai
     log(state, message)
     status(message, state)
   }
-  log('start', `铺货任务开始 商品ID=${String(product?.goodsId ?? '').replace(/[^\w-]/g, '')} 主图=${product?.imageUrls?.length ?? 0} 详情图=${product?.detailImageUrls?.length ?? 0} 规格图=${product?.skuImages?.length ?? 0}`)
+  log('start', `铺货任务开始 商品ID=${String(product?.goodsId ?? '').replace(/[^\w-]/g, '')} 主图=${product?.imageUrls?.length ?? 0} 详情图=${product?.detailImageUrls?.length ?? 0} SKU=${product?.skus?.length ?? 0} 规格图=${product?.skuImages?.length ?? 0}`)
   if (loggingFailed) status('无法写入铺货日志，请检查本地磁盘。', 'working')
   const timer = setInterval(() => {
     const elapsed = Math.floor((Date.now() - stageStart) / 1000)
@@ -74,6 +74,8 @@ export async function openMerchant(runtime, base, status) {
 
 async function prepareProduct(product, runtime, base, status, pages, form, details) {
   if (!product?.title || !product?.imageUrl || !product?.apiOrigin) throw new Error('商品标题或本地主图缺失，无法填写。')
+  const skuPlan = details.inspectSkus(product.skus ?? [])
+  status(`已检查 ${product.skus?.length ?? 0} 个供应规格、${skuPlan.dimensions.length} 个规格维度${skuPlan.issues.length ? `，发现 ${skuPlan.issues.length} 项数据问题` : ''}；售价需单独确定。`, 'working')
   status('请在打开的浏览器中登录商家后台。', 'working')
   const login = await openMerchant(runtime, base, status)
   if (new URL(login.url()).pathname.startsWith('/login')) {
@@ -92,5 +94,7 @@ async function prepareProduct(product, runtime, base, status, pages, form, detai
   status('正在填写商品属性和上传详情图。', 'working')
   const detailResult = await details.fillDetails(page, product, message => status(message, 'working'))
   await page.bringToFront()
-  status(`已填写 ${detailResult.filled.length} 项属性，确认上传 ${detailResult.uploaded} 张详情图。${detailResult.skuSelected.length ? `已选择 ${detailResult.skuSelected.length} 张规格图，请确认上传结果。` : ''}${detailResult.skuManual.length ? `${detailResult.skuManual.length} 个规格图片需手动处理。` : ''}${detailResult.manual.length ? `以下属性需手动检查：${detailResult.manual.join('、')}。` : ''}${detailResult.skipped.length ? `详情图第 ${detailResult.skipped.join('、')} 张无法使用。` : ''}${detailResult.errors.join(' ')} 规格、售价和保存草稿仍需完成；尚未上架。`)
+  status('正在保存草稿，等待商家后台确认。', 'working')
+  await details.saveDraft(page)
+  status(`草稿保存已确认，未上架。已填写 ${detailResult.filled.length} 项属性，确认上传 ${detailResult.uploaded} 张详情图。${detailResult.skuSelected.length ? `已选择 ${detailResult.skuSelected.length} 张规格图，请确认上传结果。` : ''}${detailResult.skuManual.length ? `${detailResult.skuManual.length} 个规格图片需手动处理。` : ''}${detailResult.manual.length ? `以下属性需手动检查：${detailResult.manual.join('、')}。` : ''}${detailResult.skipped.length ? `详情图第 ${detailResult.skipped.join('、')} 张无法使用。` : ''}${detailResult.errors.join(' ')} 已读取 ${product.skus?.length ?? 0} 个供应商 SKU，但尚未创建商家规格，请在草稿箱完善规格和售价。`)
 }
